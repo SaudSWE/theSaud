@@ -36,14 +36,17 @@ NOT yet computed here (need a time-join or host-level data -- see REQUIREMENTS):
 """
 import csv
 import glob
+import math
 import gzip
 import os
 import re
 import sys
 import time
 from collections import Counter, defaultdict
+from datetime import datetime
 
 DEFAULT_DIR = os.path.expanduser("~/mesh_records")
+TRACKER_LOG = os.path.expanduser("~/mesh_tracker/tracker_log.csv")
 BIG_FLOW = 10 * 1024 * 1024          # 10 MB: "large" transfer
 FLAP_SECONDS = 120                   # a session shorter than this is a fast in/out
 BURST_SECONDS = 600                  # fast in/outs this close together form a burst
@@ -351,7 +354,42 @@ CSV_COLS = ["mac", "ip", "name", "vendor", "first_seen", "last_seen", "sessions"
             "bytes_total", "peak_rate_kbps", "dns_queries", "distinct_domains",
             "biggest_flow_bytes", "biggest_flow_service", "large_flows",
             "access_state", "blocked_times", "nodes", "times_not_connected",
-            "new_device", "flap_burst"]
+            "new_device", "flap_burst", "router_handovers", "roam_m"]
+
+
+def movement(path=TRACKER_LOG, since=None):
+    """Per-MAC movement from mesh_tracker's poll log: router_handovers (times
+    it switched router) and roam_m (95th-percentile distance from its median
+    spot, so one bad fix or a still phone's jitter doesn't count as roaming).
+    Both log layouts keep time, mac, router, lat, lon at columns 0, 1, 4, 8, 9."""
+    pts, last, hand = defaultdict(list), {}, Counter()
+    try:
+        fh = open(path, newline="")
+    except OSError:
+        return {}
+    with fh:
+        for r in csv.reader(fh):
+            try:
+                t = datetime.fromisoformat(r[0]).timestamp()
+                lat, lon = float(r[8]), float(r[9])
+            except (IndexError, ValueError):
+                continue                       # header or a short/junk row
+            if since and t < since:
+                continue
+            mac = r[1].lower()
+            pts[mac].append((lat, lon))
+            if mac in last and last[mac] != r[4]:
+                hand[mac] += 1
+            last[mac] = r[4]
+    out = {}
+    for mac, p in pts.items():
+        mlat = sorted(a for a, _ in p)[len(p) // 2]
+        mlon = sorted(b for _, b in p)[len(p) // 2]
+        k = 111320 * math.cos(math.radians(mlat))
+        d = sorted(math.hypot((a - mlat) * 111320, (b - mlon) * k) for a, b in p)
+        out[mac] = {"router_handovers": hand[mac],
+                    "roam_m": round(d[int(0.95 * (len(d) - 1))], 1)}
+    return out
 
 
 def write_csv(devices, path):
@@ -393,6 +431,9 @@ def main(argv):
     agg = aggregate(rows, flap_seconds=flap, since=since_hours(hours))
     print("Window: %s" % window_label(hours))
     devices = select(agg, collect_station_ips(rows), show_all=show_all)
+    moves = movement(since=since_hours(hours))
+    for d in devices:
+        d.update(moves.get(d["mac"], {}))      # no tracker data -> blank, not 0
     report(devices, match=match)
     if csv_path:
         write_csv(devices, csv_path)

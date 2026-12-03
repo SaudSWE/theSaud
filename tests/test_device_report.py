@@ -217,5 +217,23 @@ calm_phone = [ap(0, "CONNECTED"), ap(3600, "DISCONNECTED"), ap(4000, "CONNECTED"
 check("one normal reconnect -> no threat",
       not am.rank(list(dr.aggregate(calm_phone).values()))[0][0]["threats"])
 
+print("\nmovement from the mesh tracker log:")
+with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False) as f:
+    f.write("time,mac,ip,name,router,rssi,dist_m,pos_m,lat,lon,zone,state\n")      # stale header
+    for i in range(20):                    # still phone, 11-col rows, one router switch
+        f.write("2026-11-05T14:%02d:00,AA:BB:CC:00:00:01,ip,ph,%s,L,-70,20,24.73490,46.70030,IDLE\n"
+                % (i, "main123" if i < 10 else "acf"))
+    for i in range(20):                    # roaming phone, old 12-col rows, 100 m walk
+        f.write("2026-11-05T14:%02d:00,aa:bb:cc:00:00:02,ip,ph,main123,-70,20,0,%.6f,46.70030,z,MOVING\n"
+                % (i, 24.73490 + i * 0.00005))
+    f.write("junk,row\n")
+mv = dr.movement(f.name)
+os.unlink(f.name)
+check("handover counted, MAC lower-cased", mv["aa:bb:cc:00:00:01"]["router_handovers"] == 1)
+check("still phone does not roam", mv["aa:bb:cc:00:00:01"]["roam_m"] == 0)
+check("walking phone roams ~45 m from its median", 40 < mv["aa:bb:cc:00:00:02"]["roam_m"] < 55)
+check("missing log -> no movement", dr.movement("/nonexistent.csv") == {})
+check("EE1 skips a blank (untracked) feature", am.value({"roam_m": ""}, "roam_m", False) is None)
+
 print("\n%d passed, %d failed" % (PASS[0], FAIL[0]))
 sys.exit(1 if FAIL[0] else 0)

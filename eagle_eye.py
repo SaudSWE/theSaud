@@ -52,6 +52,7 @@ FEATURES = [
     ("bytes_total", True), ("peak_rate_kbps", True), ("dns_queries", True),
     ("distinct_domains", False), ("biggest_flow_bytes", True),
     ("large_flows", True), ("blocked_times", False), ("times_not_connected", False),
+    ("router_handovers", True), ("roam_m", False),   # from the mesh tracker
 ]
 MAD_TO_SIGMA = 1.4826                # scales MAD to a normal-consistent sigma
 FLAP_BURST = 2                       # this many fast in/outs within 10 min = THREAT
@@ -72,6 +73,8 @@ def threats(row):
 
 
 def value(row, col, log):
+    if row.get(col) in ("", None):
+        return None                  # not measured (e.g. no tracker data): skip, not 0
     try:
         x = float(row.get(col) or 0)
     except (TypeError, ValueError):
